@@ -14,7 +14,7 @@ use [Pawnshop_DB]
     -- sys.triggers — системный каталог, хранящий подробную информацию о триггерах.
     --   - Столбцы: object_id, parent_id, is_instead_of_trigger, name.
     -- OBJECTPROPERTY() — функция для проверки свойств объектов (в данном случае: 'ExecIsInsertTrigger', 
-      'ExecIsUpdateTrigger', 'ExecIsDeleteTrigger').
+    --  'ExecIsUpdateTrigger', 'ExecIsDeleteTrigger').
 
 CREATE OR ALTER PROCEDURE dGetTablesWithTriggersBySchema
     @SchemaName NVARCHAR(128) = N'dbo' -- Параметр схемы с дефолтным значением dbo
@@ -39,9 +39,7 @@ BEGIN
     DECLARE @Command NVARCHAR(MAX);
     
     SET @Command = N'
-    USE [?];
-    
-    -- Пропускаем системные базы данных (опционально, при необходимости можно убрать)
+    USE [?];        
     IF DB_ID() > 4 AND OBJECT_ID(N''sys.tables'') IS NOT NULL
     BEGIN
         IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = N''___SCHEMA___'')
@@ -60,7 +58,7 @@ BEGIN
             FROM INFORMATION_SCHEMA.TABLES t
             JOIN sys.tables st 
                 ON st.name = t.TABLE_NAME 
-               AND st.schema_id = SCHEMA_ID(t.TABLE_SCHEMA)
+                AND st.schema_id = SCHEMA_ID(t.TABLE_SCHEMA)
             LEFT JOIN sys.triggers tr 
                 ON tr.parent_id = st.object_id
             WHERE t.TABLE_TYPE = ''BASE TABLE'' 
@@ -75,18 +73,28 @@ BEGIN
     -- Выполняем сбор данных по всем базам данных
     EXEC sp_MSforeachdb @Command;
 
-    -- Выводим объединенный результат со всех баз
+    -- Фильтруем и выводим результат с подсчетом количества типов триггеров
     SELECT 
         [DatabaseName],
         [SchemaName],
         [TableName],
-        [After_Insert_Triggers],
-        [After_Update_Triggers],
-        [After_Delete_Triggers],
-        [InsteadOf_Insert_Triggers],
-        [InsteadOf_Update_Triggers],
-        [InsteadOf_Delete_Triggers]
-    FROM #AllTablesTriggers;
+        (
+            CASE WHEN [After_Insert_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+            CASE WHEN [After_Update_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+            CASE WHEN [After_Delete_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+            CASE WHEN [InsteadOf_Insert_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+            CASE WHEN [InsteadOf_Update_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+            CASE WHEN [InsteadOf_Delete_Triggers] IS NOT NULL THEN 1 ELSE 0 END
+        ) AS [TriggerTypeCount]
+    FROM #AllTablesTriggers
+    WHERE (
+        CASE WHEN [After_Insert_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+        CASE WHEN [After_Update_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+        CASE WHEN [After_Delete_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+        CASE WHEN [InsteadOf_Insert_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+        CASE WHEN [InsteadOf_Update_Triggers] IS NOT NULL THEN 1 ELSE 0 END +
+        CASE WHEN [InsteadOf_Delete_Triggers] IS NOT NULL THEN 1 ELSE 0 END
+    ) >= 2;
 
     DROP TABLE #AllTablesTriggers;
 END;
@@ -143,7 +151,9 @@ BEGIN
     DECLARE @CheckCmd NVARCHAR(MAX);
     SET @CheckCmd = N'
     USE [?];
-    IF DB_ID() > 4 AND OBJECT_ID(N''sys.objects'') IS NOT NULL
+    IF DATABASEPROPERTYEX(DB_NAME(), N''Status'') = N''ONLINE'' 
+       AND DB_NAME() <> N''mssqlsystemresource''
+       AND OBJECT_ID(N''sys.objects'') IS NOT NULL
     BEGIN
         DECLARE @FoundId INT = OBJECT_ID(QUOTENAME(N''' + REPLACE(@SchemaName, '''', '''''') + N''') + N''.'' + QUOTENAME(N''' + REPLACE(@ObjectName, '''', '''''') + N'''));
         IF @FoundId IS NOT NULL
@@ -163,7 +173,7 @@ BEGIN
         RETURN;
     END
 
-    -- Курсор для обработки найденных объектов (если имя встречается в нескольких базах)
+    -- Курсор для обработки найденных объектов
     DECLARE @TargetDb NVARCHAR(128);
     DECLARE @TargetObjId INT;
     DECLARE @TargetType CHAR(2);
@@ -221,7 +231,7 @@ BEGIN
         WHERE dp.major_id = ' + CAST(@TargetObjId AS NVARCHAR(20)) + N';
         ';
 
-        -- ТАБЛИЦЫ (U) И ПРЕДСТАВЛЕНИЯ (V)[cite: 1]
+        -- ТАБЛИЦЫ (U) И ПРЕДСТАВЛЕНИЯ (V)
         IF @TargetType IN ('U', 'V')
         BEGIN
             SET @Sql = @Sql + N'
@@ -271,7 +281,7 @@ BEGIN
             ';
         END
 
-        -- ПРОЦЕДУРЫ (P), ФУНКЦИИ (FN, IF, TF)[cite: 1]
+        -- ПРОЦЕДУРЫ (P), ФУНКЦИИ (FN, IF, TF)
         IF @TargetType IN ('P', 'FN', 'IF', 'TF')
         BEGIN
             SET @Sql = @Sql + N'
@@ -298,7 +308,7 @@ BEGIN
             ';
         END
 
-        -- ТРИГГЕРЫ (TR)[cite: 1]
+        -- ТРИГГЕРЫ (TR)
         IF @TargetType = 'TR'
         BEGIN
             SET @Sql = @Sql + N'
@@ -316,26 +326,61 @@ BEGIN
             ';
         END
 
-        -- ОГРАНИЧЕНИЯ (C, F, PK, UQ)[cite: 1]
-        IF @TargetType IN ('C', 'F', 'PK', 'UQ')
+        -- ПЕРВИЧНЫЕ КЛЮЧИ (PK) И УНИКАЛЬНЫЕ ОГРАНИЧЕНИЯ (UQ)
+        IF @TargetType IN ('PK', 'UQ')
         BEGIN
             SET @Sql = @Sql + N'
             SELECT 
                 parent.name AS [ParentTable],
-                o.type_desc AS [ConstraintType]
+                o.name AS [ConstraintName],
+                o.type_desc AS [ConstraintType],
+                c.name AS [ColumnName],
+                ic.key_ordinal AS [ColumnOrder]
             FROM sys.objects o
             JOIN sys.objects parent ON o.parent_object_id = parent.object_id
-            WHERE o.object_id = ' + CAST(@TargetObjId AS NVARCHAR(20)) + N';
+            JOIN sys.key_constraints kc ON o.object_id = kc.object_id
+            JOIN sys.index_columns ic ON kc.parent_object_id = ic.object_id AND kc.unique_index_id = ic.index_id
+            JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
+            WHERE o.object_id = ' + CAST(@TargetObjId AS NVARCHAR(20)) + N'
+            ORDER BY ic.key_ordinal;
             ';
+        END
 
-            IF @TargetType = 'C'
-            BEGIN
-                SET @Sql = @Sql + N'
-                SELECT definition AS [CheckConstraintDefinition]
-                FROM sys.check_constraints
-                WHERE object_id = ' + CAST(@TargetObjId AS NVARCHAR(20)) + N';
-                ';
-            END
+        -- ВНЕШНИЕ КЛЮЧИ (F)
+        IF @TargetType = 'F'
+        BEGIN
+            SET @Sql = @Sql + N'
+            SELECT 
+                parent_tbl.name AS [ParentTable],
+                parent_col.name AS [ParentColumn],
+                ref_tbl.name AS [ReferencedTable],
+                ref_col.name AS [ReferencedColumn],
+                fk.delete_referential_action_desc AS [DeleteAction],
+                fk.update_referential_action_desc AS [UpdateAction]
+            FROM sys.foreign_keys fk
+            JOIN sys.objects parent_tbl ON fk.parent_object_id = parent_tbl.object_id
+            JOIN sys.objects ref_tbl ON fk.referenced_object_id = ref_tbl.object_id
+            JOIN sys.foreign_key_columns fkc ON fk.object_id = fkc.constraint_object_id
+            JOIN sys.columns parent_col ON fkc.parent_object_id = parent_col.object_id AND fkc.parent_column_id = parent_col.column_id
+            JOIN sys.columns ref_col ON fkc.referenced_object_id = ref_col.object_id AND fkc.referenced_column_id = ref_col.column_id
+            WHERE fk.object_id = ' + CAST(@TargetObjId AS NVARCHAR(20)) + N';
+            ';
+        END
+
+        -- CHECK ОГРАНИЧЕНИЯ (C)
+        IF @TargetType = 'C'
+        BEGIN
+            SET @Sql = @Sql + N'
+            SELECT 
+                parent.name AS [ParentTable],
+                COL_NAME(cc.parent_object_id, cc.parent_column_id) AS [ColumnName],
+                cc.definition AS [CheckDefinition],
+                cc.is_disabled AS [IsDisabled],
+                cc.is_not_trusted AS [IsNotTrusted]
+            FROM sys.check_constraints cc
+            JOIN sys.objects parent ON cc.parent_object_id = parent.object_id
+            WHERE cc.object_id = ' + CAST(@TargetObjId AS NVARCHAR(20)) + N';
+            ';
         END
 
         -- Выполняем динамический SQL для конкретной найденной базы
@@ -351,11 +396,44 @@ END;
 GO
 
 -- Вызов
-EXEC sp_GetObjectProperties @SchemaName = N'dbo', @ObjectName = N'check_info_conflict';
+EXEC sp_GetObjectProperties @SchemaName = N'dbo', @ObjectName = N'test_pk';
 
-EXEC sp_GetObjectProperties @SchemaName = N'dbo', @ObjectName = N'ClientsWithNotRedeemedState';
+EXEC sp_GetObjectProperties @SchemaName = N'dbo', @ObjectName = N'CK__Item__Wear__4CA06362';
 
-EXEC sp_GetObjectProperties @SchemaName = N'dbo', @ObjectName = N'ClientsWithNotRedeemedState';
+EXEC sp_GetObjectProperties @SchemaName = N'dbo', @ObjectName = N'PK__test_pk__21951B9CA4DDA401';
 
+EXEC sp_GetObjectProperties @SchemaName = N'dbo', @ObjectName = N'FK__Contract__Client__59063A47';
+
+EXEC sp_GetObjectProperties @SchemaName = N'dbo', @ObjectName = N'sp_GetObjectProperties';
+
+-- Тестовое представление
 create view testview as 
 select * from dbo.[ClientsWithNotRedeemedState]()
+
+grant exec on sp_GetObjectProperties to public;
+
+create table test_pk (
+    id1 int,
+    id2 int,
+    primary key (id1, id2)
+    )
+
+CREATE OR ALTER TRIGGER tr_test_pk_ai
+ON test_pk
+AFTER INSERT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    PRINT 'AFTER INSERT';
+END;
+GO
+
+CREATE OR ALTER TRIGGER tr_test_pk_au
+ON test_pk
+AFTER UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    PRINT 'AFTER UPDATE';
+END;
+GO
