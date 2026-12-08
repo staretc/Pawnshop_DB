@@ -1,4 +1,4 @@
-﻿SET search_path TO "Pawnshop_DB";
+SET search_path TO "Pawnshop_DB";
 
 -- Создание таблиц
 CREATE TABLE Item_Type (

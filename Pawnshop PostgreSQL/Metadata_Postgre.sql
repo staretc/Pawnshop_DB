@@ -57,8 +57,13 @@ $$;
 -- Вызов функции
 SELECT * FROM get_tables_without_pk_unique('Pawnshop_DB');
 
--- Тестовая таблица
+-- Тестовый таблица
 CREATE TABLE testMetadata (
     test_id INTEGER,
+    test_name TEXT
+);
+
+CREATE TABLE testMetadata1 (
+    test_id INTEGER unique,
     test_name TEXT
 );
