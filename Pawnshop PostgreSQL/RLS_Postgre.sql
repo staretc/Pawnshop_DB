@@ -1,6 +1,4 @@
-/* ============================================================================
-   1. ПОДГОТОВКА РОЛЕЙ СУБД И СХЕМЫ
-   ============================================================================ */
+/* 1. ПОДГОТОВКА РОЛЕЙ СУБД И СХЕМЫ */
 RESET ROLE;
 
 DO $$
@@ -12,7 +10,6 @@ BEGIN
         REVOKE USAGE ON SCHEMA store FROM app_user;
     END IF;
 END $$;
-
 
 DROP SCHEMA IF EXISTS store CASCADE;
 DROP ROLE IF EXISTS app_user;
@@ -26,9 +23,7 @@ CREATE SCHEMA store AUTHORIZATION store;
 CREATE ROLE app_user LOGIN PASSWORD 'StrongAppPassword_2026!';
 GRANT USAGE ON SCHEMA store TO app_user;
 
-/* ============================================================================
-   2. ТАБЛИЦЫ ПОЛЬЗОВАТЕЛЕЙ, РОЛЕЙ (M:N) И ДОКУМЕНТОВ
-   ============================================================================ */
+/* 2. ТАБЛИЦЫ ПОЛЬЗОВАТЕЛЕЙ, РОЛЕЙ (M:N) И ДОКУМЕНТОВ */
 SET ROLE store;
 
 CREATE TABLE store.users (
@@ -67,9 +62,7 @@ ALTER TABLE store.docs OWNER TO store;
 CREATE INDEX ix_docs_man_id ON store.docs(man_id);
 CREATE INDEX ix_docs_stat_del ON store.docs(stat_id, is_del);
 
-/* ============================================================================
-   3. ФУНКЦИИ КОНТЕКСТА, ПРОВЕРКИ РОЛЕЙ И МЯГКОГО УДАЛЕНИЯ
-   ============================================================================ */
+/* 3. ФУНКЦИИ КОНТЕКСТА, ПРОВЕРКИ РОЛЕЙ И МЯГКОГО УДАЛЕНИЯ */
 
 /* Чтение ID текущего пользователя приложения из сессии */
 CREATE OR REPLACE FUNCTION store.current_app_user_id()
@@ -175,16 +168,12 @@ GRANT EXECUTE ON FUNCTION store.has_app_role(TEXT) TO app_user;
 GRANT EXECUTE ON FUNCTION store.delete_doc(INTEGER) TO app_user;
 GRANT EXECUTE ON FUNCTION store.restore_doc(INTEGER) TO app_user;
 
-/* ============================================================================
-   4. ВКЛЮЧЕНИЕ RLS И ПОЛИТИКИ БЕЗОПАСНОСТИ (RBAC)
-   ============================================================================ */
+/* 4. ВКЛЮЧЕНИЕ RLS И ПОЛИТИКИ БЕЗОПАСНОСТИ (RBAC) */
 SET ROLE store;
 
 ALTER TABLE store.docs ENABLE ROW LEVEL SECURITY;
 
-/* ----------------------------------------------------------------------------
-   4.1. ПОЛИТИКИ ЧТЕНИЯ (SELECT) — объединяются по OR при нескольких ролях
-   ---------------------------------------------------------------------------- */
+/* 4.1. ПОЛИТИКИ ЧТЕНИЯ (SELECT) — объединяются по OR при нескольких ролях */
 CREATE POLICY docs_select_manager ON store.docs
     AS PERMISSIVE
     FOR SELECT
@@ -213,9 +202,7 @@ CREATE POLICY docs_select_admin ON store.docs
         store.has_app_role('admin')
     );
 
-/* ----------------------------------------------------------------------------
-   4.2. ПОЛИТИКИ СОЗДАНИЯ (INSERT)
-   ---------------------------------------------------------------------------- */
+/* 4.2. ПОЛИТИКИ СОЗДАНИЯ (INSERT) */
 CREATE POLICY docs_insert_manager ON store.docs
     AS PERMISSIVE
     FOR INSERT
@@ -235,9 +222,7 @@ CREATE POLICY docs_insert_admin ON store.docs
         store.has_app_role('admin')
     );
 
-/* ----------------------------------------------------------------------------
-   4.3. ПОЛИТИКИ ИЗМЕНЕНИЯ (UPDATE)
-   ---------------------------------------------------------------------------- */
+/* 4.3. ПОЛИТИКИ ИЗМЕНЕНИЯ (UPDATE) */
 CREATE POLICY docs_update_manager ON store.docs
     AS PERMISSIVE
     FOR UPDATE
@@ -268,9 +253,7 @@ CREATE POLICY docs_update_admin ON store.docs
 
 RESET ROLE;
 
-/* ============================================================================
-   5. НАПОЛНЕНИЕ ТЕСТОВЫМИ ДАННЫМИ
-   ============================================================================ */
+/* 5. НАПОЛНЕНИЕ ТЕСТОВЫМИ ДАННЫМИ */
 SET ROLE store;
 
 INSERT INTO store.roles (id, code, description) VALUES
@@ -301,9 +284,7 @@ INSERT INTO store.docs (id, man_id, stat_id, title, is_del) VALUES
 
 RESET ROLE;
 
-/* ============================================================================
-   ТЕСТ 1: Только MANAGER (user_id = 10, Иванов)
-   ============================================================================ */
+/* ТЕСТ 1: Только MANAGER (user_id = 10, Иванов) */
 BEGIN;
 SET LOCAL ROLE app_user;
 SELECT set_config('app.current_user_id', '10', true);
@@ -326,9 +307,7 @@ SELECT id, man_id, stat_id, title, is_del FROM store.docs ORDER BY id;
 ROLLBACK;
 
 
-/* ============================================================================
-   ТЕСТ 2: Только VIEWER (user_id = 20, Петров)
-   ============================================================================ */
+/* ТЕСТ 2: Только VIEWER (user_id = 20, Петров) */
 BEGIN;
 SET LOCAL ROLE app_user;
 SELECT set_config('app.current_user_id', '20', true);
@@ -357,9 +336,7 @@ END $$;
 ROLLBACK;
 
 
-/* ============================================================================
-   ТЕСТ 3: СОВМЕЩЕНИЕ РОЛЕЙ MANAGER + VIEWER (user_id = 30, Сидоров)
-   ============================================================================ */
+/* ТЕСТ 3: СОВМЕЩЕНИЕ РОЛЕЙ MANAGER + VIEWER (user_id = 30, Сидоров) */
 BEGIN;
 SET LOCAL ROLE app_user;
 SELECT set_config('app.current_user_id', '30', true);
@@ -385,9 +362,7 @@ SELECT id, man_id, stat_id, title, is_del FROM store.docs ORDER BY id;
 ROLLBACK;
 
 
-/* ============================================================================
-   ТЕСТ 4: ADMIN (user_id = 40, Админов)
-   ============================================================================ */
+/* ТЕСТ 4: ADMIN (user_id = 40, Админов) */
 BEGIN;
 SET LOCAL ROLE app_user;
 SELECT set_config('app.current_user_id', '40', true);

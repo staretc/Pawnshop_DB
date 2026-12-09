@@ -1,13 +1,11 @@
-/* ============================================================================
-   ЗАДАЧА: Необратимое статическое маскирование данных платежей (JSON в MSSQL)
-   ОБЪЕКТЫ:
-     - dbo.Test_Json  : исходная таблица с расширенным JSON (MongoDB-обёртки)
-     - dbo.CopyJson   : целевая таблица с замаскированными данными и обёртками
-   ============================================================================ */
+/* ОБЪЕКТЫ:
+     - dbo.Test_Json : исходная таблица с данными в формате MongoDB JSON
+     - dbo.CopyJson  : целевая таблица с замаскированными данными и обёртками */
 
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
+/* Подготовка таблицы и загрузка исходных тестовых данных */
 PRINT N'=== [ЭТАП 1] Подготовка схемы и загрузка исходных тестовых данных ===';
 
 DROP TABLE IF EXISTS dbo.CopyJson;
@@ -17,11 +15,9 @@ CREATE TABLE dbo.Test_Json (
     [json] NVARCHAR(MAX) NOT NULL
 );
 
--- Загружаем 2 эталонные записи из ТЗ (дополненные полями со скриншота)
--- и 10 дополнительных записей для полноценной проверки всех 10 правил (включая ~20% инверсию reported)
 INSERT INTO dbo.Test_Json ([json])
 VALUES
--- Запись 1 (из ТЗ: RESTRICTED -> поддокумент customer_info должен быть удалён)
+-- Запись 1 (category: RESTRICTED -> поддокумент customer_info должен быть удалён)
 (N'{
     "card_name": "Mrs. Jane A. Doe",
     "card_num": "1234567890123456",
@@ -44,7 +40,7 @@ VALUES
         "risk": 3,
     },
 }'),
--- Запись 2 (из ТЗ: NORMAL -> поддокумент customer_info должен сохраниться)
+-- Запись 2 (category: NORMAL -> поддокумент customer_info должен сохраниться)
 (N'{
     "card_name": "Jim Smith",
     "card_num": "9876543210987654",
@@ -301,21 +297,13 @@ VALUES
 PRINT N'Загружено строк в dbo.Test_Json: ' + CAST(@@ROWCOUNT AS NVARCHAR(10));
 GO
 
-/* ============================================================================
-   ЭТАП 2 (ИСПРАВЛЕННЫЙ): Статическое маскирование -> dbo.CopyJson
-   ============================================================================ */
-SET NOCOUNT ON;
-SET XACT_ABORT ON;
-
+/* Статическое маскирование и выгрузка в dbo.CopyJson */
 PRINT N'=== [ЭТАП 2] Выполнение статического маскирования -> dbo.CopyJson ===';
-
-DROP TABLE IF EXISTS dbo.CopyJson;
 
 DECLARE @CurrentUtc   DATETIME2(3) = SYSUTCDATETIME();
 DECLARE @FixedBaseUtc DATETIME2(3) = '2020-04-29T00:00:00.000';
 
 ;WITH NormalizedSource AS (
-    -- Шаг 2.1: Приводим расширенный синтаксис MongoDB к валидному RFC-8259 JSON
     SELECT
         ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS RowId,
         REPLACE(
@@ -342,7 +330,6 @@ DECLARE @FixedBaseUtc DATETIME2(3) = '2020-04-29T00:00:00.000';
     FROM dbo.Test_Json AS t
 ),
 ParsedData AS (
-    -- Шаг 2.2: Извлекаем типизированные значения через OPENJSON
     SELECT
         s.RowId,
         s.CleanJson,
@@ -373,58 +360,47 @@ ParsedData AS (
     ) AS j
 ),
 MaskedValues AS (
-    -- Шаг 2.3: Вычисляем замаскированные значения по всем 10 правилам ТЗ
     SELECT
         p.RowId,
         p.CleanJson,
-
-        -- [Правило 1] Случайный 3-значный код безопасности карты
+        -- [1] Случайный 3-значный код безопасности карты
         RIGHT('000' + CAST(r_cvv.rnd % 1000 AS VARCHAR(3)), 3) AS new_card_sec_code,
-
-        -- [Правило 2] Маскировка первых 12 цифр номера карты символами 'X'
+        -- [2] Маскировка первых 12 цифр номера карты
         REPLICATE('X', 12) + RIGHT(p.card_num, 4) AS new_card_num,
-
-        -- [Правило 3] Скрытие имени/титула с сохранением только фамилии: 'Mx. Xxx <Фамилия>'
+        -- [3] Скрытие имени/титула с сохранением только фамилии
         N'Mx. Xxx ' + RIGHT(TRIM(p.card_name), CHARINDEX(N' ', REVERSE(TRIM(p.card_name)) + N' ') - 1) AS new_card_name,
-
-        -- [Правило 4] Сдвиг transaction_date в пределах [-3600000; +3600000] мс (+/- 1 час)
+        -- [4] Сдвиг transaction_date на +/- до 1 часа
         DATEADD(
             MILLISECOND,
             CAST((r_tx_dt.rnd % 7200001) - 3600000 AS INT),
             p.transaction_date
         ) AS new_transaction_date,
-
-        -- [Правило 5] Фиксированная дата 29.04.2020 + случайный интервал до 365 дней (секунды + мс)
+        -- [5] Фиксированная дата 29.04.2020 + случайный интервал до 1 года
         DATEADD(
             MILLISECOND,
             CAST(r_settle_dt.rnd % 1000 AS INT),
             DATEADD(SECOND, CAST(r_settle_dt.rnd % 31536001 AS INT), @FixedBaseUtc)
         ) AS new_settlement_date,
-
-        -- [Правило 6] Текущая дата + случайный интервал до 365 дней (секунды + мс)
+        -- [6] Текущая дата + случайный интервал до 1 года
         DATEADD(
             MILLISECOND,
             CAST(r_exp_dt.rnd % 1000 AS INT),
             DATEADD(SECOND, CAST(r_exp_dt.rnd % 31536001 AS INT), @CurrentUtc)
         ) AS new_card_expiry,
-
-        -- [Правило 7] Изменение суммы транзакции на случайный процент в пределах [-10%; +10%]
+        -- [7] Изменение суммы транзакции на +/- до 10%
         CAST(
             ROUND(
                 p.transaction_amount * (1.0 + (((r_amt.rnd % 20001) - 10000) / 100000.0)),
                 2
             ) AS DECIMAL(18, 2)
         ) AS new_transaction_amount,
-
-        -- [Правило 8] Инверсия логического поля reported примерно для 20% записей
+        -- [8] Инверсия поля reported примерно для 20% записей
         CASE
             WHEN (r_rep.rnd % 100) < 20 THEN CAST(1 - p.reported AS BIT)
             ELSE p.reported
         END AS new_reported,
-
-        -- [Правило 9] Полный 16-байтный (32 hex-символа) MD5-хэш от исходного transaction_id
+        -- [9] Полный 16-байтный (32 hex-символа) MD5-хэш от transaction_id
         LOWER(CONVERT(VARCHAR(32), HASHBYTES('MD5', p.transaction_id), 2)) AS new_transaction_id,
-
         p.settlement_amount,
         p.customer_category
     FROM ParsedData AS p
@@ -436,7 +412,6 @@ MaskedValues AS (
     CROSS APPLY (SELECT ABS(CAST(CHECKSUM(NEWID()) AS BIGINT)) AS rnd) AS r_rep
 ),
 ModifiedJson AS (
-    -- Шаг 2.4: Применяем изменения в JSON через цепочку JSON_MODIFY
     SELECT
         m.RowId,
         JSON_MODIFY(
@@ -472,13 +447,12 @@ ModifiedJson AS (
                 ),
                 '$.transaction_id', m.new_transaction_id
             ),
-            -- [Правило 10] Удаляем поддокумент customer_info, если category = 'RESTRICTED'
+            -- [10] Удаляем customer_info, если category = 'RESTRICTED'
             '$.customer_info',
             CASE WHEN m.customer_category = N'RESTRICTED' THEN NULL ELSE JSON_QUERY(m.CleanJson, '$.customer_info') END
         ) AS MaskedStandardJson
     FROM MaskedValues AS m
 )
--- Шаг 2.5: Восстанавливаем обёртки ISODate("...") и NumberDecimal("...") и выгружаем в dbo.CopyJson
 SELECT
     REPLACE(
         REPLACE(
@@ -492,11 +466,7 @@ ORDER BY mj.RowId;
 PRINT N'Выгружено замаскированных строк в dbo.CopyJson: ' + CAST(@@ROWCOUNT AS NVARCHAR(10));
 GO
 
-/* ============================================================================
-   ЭТАП 3 (ИСПРАВЛЕННЫЙ): Просмотр результатов и тестирование (12 проверок)
-   ============================================================================ */
-SET NOCOUNT ON;
-
+/* Просмотр результатов и автоматизированное тестирование (12 проверок) */
 PRINT N'=== [ЭТАП 3] Запуск автоматизированных тестов проверки работоспособности ===';
 
 SELECT ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS RowNum, [json] AS MaskedJson
